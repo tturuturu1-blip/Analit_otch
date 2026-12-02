@@ -4,10 +4,11 @@
 // ★ ИСПРАВЛЕНО: Проценты по типам ошибок считаются от общего числа фрагментов.
 // ★ ИСПРАВЛЕНО: renderUpcomingEvents корректно показывает пересекающиеся отпуска.
 // ★ ПРОЕКТЫ В СУПЕРСЕТЕ: фильтруются через state.superset._mainProjects в superset.js.
-// ★ ИСПРАВЛЕНО (целевое качество): учитывает выбранный проект (state.currentTab).
-// ★ ИСПРАВЛЕНО (целевое качество): учитывает фильтры сверху по пулу (state.filterState.pool)
-//    и по датам (filterDateFrom / filterDateTo). Нормы пересобираются по отфильтрованным
-//    строкам rawSuperset2/rawSuperset3 с дедупликацией по проекту (Set) — как в buildNorms.
+// ★ ИСПРАВЛЕНО (целевое качество): учитывает выбранный проект (state.currentTab),
+//    а также фильтры сверху по пулу (state.filterState.pool) и по датам.
+// ★ ИСПРАВЛЕНО (пагинация): renderPaginationControls больше не требует наличия
+//    элемента «-info» в DOM (у таблицы «Результаты валидации» его нет — кнопки
+//    переставали рендериться).
 
 import { state, ITEMS_PER_PAGE, MAIN_ITEMS_PER_PAGE } from './state.js';
 import { applyFilters, matchesTab } from './data.js';
@@ -380,9 +381,12 @@ export function changePage(tableKey, page) {
 }
 
 function renderPaginationControls(controlsId, infoId, totalItems, tableKey) {
+    // ★ ИСПРАВЛЕНО (пагинация): не требуем наличия info-элемента в DOM.
+    //    У таблицы «Результаты валидации» его нет — раньше функция выходила
+    //    по `if (!container || !info) return;` и кнопки не рендерились.
     const container = document.getElementById(controlsId);
+    if (!container) return;
     const info = document.getElementById(infoId);
-    if (!container || !info) return;
 
     const limit = tableKey === 'mainData' ? MAIN_ITEMS_PER_PAGE : ITEMS_PER_PAGE;
     const totalPages = Math.ceil(totalItems / limit) || 1;
@@ -423,9 +427,7 @@ export function triggerFilterUpdate() {
     buildTable();
 }
 
-// ===== ★ НОВОЕ: сбор норм с учётом фильтров «проект (таб) + пул + даты» =====
-// Возвращает среднее уникальных норм или null, если по фильтрам ничего не нашлось.
-// Дедупликация — по проекту (Set), как в buildNorms.
+// ===== Нормы с учётом фильтров «проект (таб) + пул + даты» =====
 function collectFilteredNorms() {
     const normalizeProj = (p) => String(p || '').replace(/_validate$/, '').trim();
     const tab = state.currentTab;
@@ -515,11 +517,6 @@ function hasActiveTopFilters() {
     return f !== '' || t !== '';
 }
 
-// ★ ИСПРАВЛЕНО (целевое качество): единая точка получения «целевого качества»
-// с учётом таба проекта и фильтров сверху (пул + даты).
-// 1) Сначала пробуем пересчитать по отфильтрованным строкам rawSuperset2/3.
-// 2) Если активен фильтр (пул/даты) и норм не нашлось — возвращаем null (в карточке «—»).
-// 3) Если фильтров нет — fallback на byProject / globalAvg (как раньше).
 export function getTargetQualityForCurrentTab() {
     const computed = collectFilteredNorms();
     if (computed !== null) return computed;
