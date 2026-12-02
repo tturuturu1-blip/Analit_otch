@@ -4,6 +4,9 @@
 // ★ ИСПРАВЛЕНО: Проценты по типам ошибок считаются от общего числа фрагментов.
 // ★ ИСПРАВЛЕНО: renderUpcomingEvents корректно показывает пересекающиеся отпуска.
 // ★ ПРОЕКТЫ В СУПЕРСЕТЕ: фильтруются через state.superset._mainProjects в superset.js.
+// ★ ИСПРАВЛЕНО (целевое качество): карточка «Целевое качество» и линии «Целевое» на графиках
+//    теперь учитывают выбранный проект (state.currentTab). Для 'all' — globalAvg,
+//    для конкретного проекта — norms.byProject[project] (среднее уникальных норм внутри проекта).
 
 import { state, ITEMS_PER_PAGE, MAIN_ITEMS_PER_PAGE } from './state.js';
 import { applyFilters, matchesTab } from './data.js';
@@ -416,6 +419,25 @@ export function triggerFilterUpdate() {
     buildTable();
 }
 
+// ★ ИСПРАВЛЕНО (целевое качество): единая точка получения «целевого качества»
+//    с учётом выбранного сверху проекта (state.currentTab).
+//    - Для 'all' — globalAvg (среднее уникальных норм по всем проектам).
+//    - Для конкретного проекта — norms.byProject[project] (среднее уникальных норм внутри проекта).
+//    - Если выбран _validate-проект, берём норму его родителя (по _validate норм нет).
+export function getTargetQualityForCurrentTab() {
+    const tab = state.currentTab;
+    if (tab && tab !== 'all') {
+        let v = state.superset.norms.byProject[tab];
+        if (v != null) return v;
+        if (tab.endsWith('_validate')) {
+            const parent = tab.slice(0, -'_validate'.length).trim();
+            v = state.superset.norms.byProject[parent];
+            if (v != null) return v;
+        }
+    }
+    return state.superset.norms.globalAvg;
+}
+
 export function updateKPI() {
     const uniqueFiles = new Set();
     let totalFragments = 0;
@@ -452,7 +474,8 @@ export function updateKPI() {
     const errorPercent = totalFragments > 0 ? (weightedErrorsCount / totalFragments) * 100 : 0;
     const avgQ = qualityCount ? qualitySum / qualityCount : null;
     const avgQPct = avgQ !== null ? avgQ * 100 : 0;
-    const target = state.superset.norms.globalAvg;
+    // ★ ИСПРАВЛЕНО (целевое качество): было state.superset.norms.globalAvg
+    const target = getTargetQualityForCurrentTab();
 
     const isRed = (target != null) && (errorPercent > 5) && (avgQPct < target);
     const isGreen = (target != null) && (errorPercent <= 5) && (avgQPct >= target);
@@ -579,7 +602,8 @@ export function updateKPI() {
 }
 
 function targetLinesForLabels(labels) {
-    const target = state.superset.norms.globalAvg;
+    // ★ ИСПРАВЛЕНО (целевое качество): было state.superset.norms.globalAvg
+    const target = getTargetQualityForCurrentTab();
     if (target != null) {
         return [{ label: 'Целевое', data: Array(labels.length).fill(target), type: 'line', borderDash: [5, 5], borderColor: '#1f1f1f', borderWidth: 2, pointRadius: 0, order: 1 }];
     }
@@ -647,7 +671,8 @@ export function buildPoolQualityChart() {
     }
     const labels = Object.keys(byPool).sort();
     const values = labels.map(p => (byPool[p].reduce((a, b) => a + b, 0) / byPool[p].length) * 100);
-    const target = state.superset.norms.globalAvg;
+    // ★ ИСПРАВЛЕНО (целевое качество): было state.superset.norms.globalAvg
+    const target = getTargetQualityForCurrentTab();
     const datasets = [
         { label: 'Ср. качество, %', data: values, borderColor: '#1f1f1f', backgroundColor: 'rgba(31, 31, 31, 0.05)', tension: .4, fill: true, pointRadius: 4, pointBackgroundColor: '#fff', pointBorderWidth: 2, order: 2 }
     ];
@@ -686,7 +711,8 @@ export function buildDayQualityChart() {
     const labels = sortedKeys;
     const values = sortedKeys.map(k => (byDate[k].values.reduce((a, b) => a + b, 0) / byDate[k].values.length) * 100);
 
-    const target = state.superset.norms.globalAvg;
+    // ★ ИСПРАВЛЕНО (целевое качество): было state.superset.norms.globalAvg
+    const target = getTargetQualityForCurrentTab();
     const datasets = [
         { label: 'Ср. качество, %', data: values, borderColor: '#1f1f1f', backgroundColor: 'rgba(31, 31, 31, 0.05)', tension: .4, fill: true, pointRadius: 4, pointBackgroundColor: '#fff', pointBorderWidth: 2, order: 2 }
     ];
