@@ -4,13 +4,17 @@
 // ★ ИСПРАВЛЕНО: Проценты по типам ошибок считаются от общего числа фрагментов.
 // ★ ИСПРАВЛЕНО: renderUpcomingEvents корректно показывает пересекающиеся отпуска.
 // ★ ПРОЕКТЫ В СУПЕРСЕТЕ: фильтруются через state.superset._mainProjects в superset.js.
-// ★ ИСПРАВЛЕНО (целевое качество): карточка «Целевое качество» и линии «Целевое» на графиках
-//    теперь учитывают выбранный проект (state.currentTab). Для 'all' — globalAvg,
-//    для конкретного проекта — norms.byProject[project] (среднее уникальных норм внутри проекта).
+// ★ ИСПРАВЛЕНО (целевое качество): учитывает выбранный проект (state.currentTab).
+// ★ ИСПРАВЛЕНО (целевое качество): учитывает фильтры сверху по пулу (state.filterState.pool)
+//    и по датам (filterDateFrom / filterDateTo). Нормы пересобираются по отфильтрованным
+//    строкам rawSuperset2/rawSuperset3 с дедупликацией по проекту (Set) — как в buildNorms.
 
 import { state, ITEMS_PER_PAGE, MAIN_ITEMS_PER_PAGE } from './state.js';
 import { applyFilters, matchesTab } from './data.js';
-import { formatDate, updateLabel, escapeHtml, destroyChart, getVal, getValidationUrl } from './utils.js';
+import {
+    formatDate, updateLabel, escapeHtml, destroyChart, getVal, getValidationUrl,
+    parseExcelDate, parseNorm
+} from './utils.js';
 import { applyFeedbackFilters } from './feedback.js';
 import {
     applySupersetFilters, formatPeriod, getNormForDate, getNormsForPeriod,
@@ -38,7 +42,7 @@ const dataLabelsPlugin = {
                         ctx.font = 'bold 11px sans-serif';
                         ctx.textAlign = 'center';
                         ctx.textBaseline = 'middle';
-                        
+
                         let displayVal = dataset.isPercentage ? Number(val).toFixed(2) + '%' : val;
                         ctx.fillText(displayVal, element.x, element.y + (height / 2));
                     }
@@ -393,7 +397,7 @@ function renderPaginationControls(controlsId, infoId, totalItems, tableKey) {
 
     let html = '';
     html += `<button class="page-btn" ${currentPage === 1 ? 'disabled' : ''} onclick="changePage('${tableKey}', ${currentPage - 1})">&lt;</button>`;
-    
+
     for (let i = 1; i <= totalPages; i++) {
         if (totalPages > 7 && i > 2 && i < totalPages - 1 && Math.abs(i - currentPage) > 1) {
             if (i === 3) html += `<span style="padding: 0 5px; color: var(--muted); align-self: center;">...</span>`;
@@ -401,7 +405,7 @@ function renderPaginationControls(controlsId, infoId, totalItems, tableKey) {
         }
         html += `<button class="page-btn ${currentPage === i ? 'active' : ''}" onclick="changePage('${tableKey}', ${i})">${i}</button>`;
     }
-    
+
     html += `<button class="page-btn" ${currentPage === totalPages ? 'disabled' : ''} onclick="changePage('${tableKey}', ${currentPage + 1})">&gt;</button>`;
 
     container.innerHTML = html;
@@ -419,12 +423,108 @@ export function triggerFilterUpdate() {
     buildTable();
 }
 
+// ===== ★ НОВОЕ: сбор норм с учётом фильтров «проект (таб) + пул + даты» =====
+// Возвращает среднее уникальных норм или null, если по фильтрам ничего не нашлось.
+// Дедупликация — по проекту (Set), как в buildNorms.
+function collectFilteredNorms() {
+    const normalizeProj = (p) => String(p || '').replace(/_validate$/, '').trim();
+    const tab = state.currentTab;
+    const mainSet = state.superset._mainProjects || new Set();
+    const useMainSet = mainSet.size > 0;
+
+    const matchProj = (p) => {
+        const np = normalizeProj(p);
+        if (!np) return false;
+        if (tab && tab !== 'all') return np === normalizeProj(tab);
+        if (useMainSet && !mainSet.has(np)) return false;
+        return true;
+    };
+
+    const poolFilter = state.filterState.pool;
+    const matchPool = (task) => {
+        if (!poolFilter || poolFilter.size === 0) return true;
+        return poolFilter.has(String(task || '').trim());
+    };
+
+    const dateFromStr = document.getElementById('filterDateFrom')?.value || '';
+    const dateToStr = document.getElementById('filterDateTo')?.value || '';
+    const fTime = dateFromStr ? new Date(dateFromStr).getTime() : null;
+    const tTime = dateToStr ? new Date(dateToStr).getTime() + 86400000 : null;
+
+    const matchDate = (d) => {
+        if (!fTime && !tTime) return true;
+        if (!d) return false;
+        const t = d.getTime();
+        if (fTime && t < fTime) return false;
+        if (tTime && t > tTime) return false;
+        return true;
+    };
+    const matchPeriod = (start, end) => {
+        if (!fTime && !tTime) return true;
+        const s = start ? start.getTime() : null;
+        const e = end ? end.getTime() : null;
+        if (s == null && e == null) return false;
+        const rowStart = s != null ? s : e;
+        const rowEnd = e != null ? e : s;
+        if (fTime && rowEnd < fTime) return false;
+        if (tTime && rowStart > tTime) return false;
+        return true;
+    };
+
+    const byProject = {};
+
+    for (const r of state.rawSuperset2) {
+        const project = getVal(r, 'Проект');
+        if (!matchProj(project)) continue;
+        const task = getVal(r, 'Задача');
+        if (!matchPool(task)) continue;
+        const start = parseExcelDate(getVal(r, 'Дата начала'));
+        const end = parseExcelDate(getVal(r, 'Дата окончания'));
+        if (!matchPeriod(start, end)) continue;
+        const norm = parseNorm(getVal(r, 'Норма качества'));
+        if (norm === null) continue;
+        const key = normalizeProj(project);
+        if (!byProject[key]) byProject[key] = new Set();
+        byProject[key].add(norm);
+    }
+
+    for (const r of state.rawSuperset3) {
+        const project = getVal(r, 'Проект');
+        if (!matchProj(project)) continue;
+        const task = getVal(r, 'Задача');
+        if (!matchPool(task)) continue;
+        const date = parseExcelDate(getVal(r, 'Дата'));
+        if (!matchDate(date)) continue;
+        const norm = parseNorm(getVal(r, 'Норматив'));
+        if (norm === null) continue;
+        const key = normalizeProj(project);
+        if (!byProject[key]) byProject[key] = new Set();
+        byProject[key].add(norm);
+    }
+
+    const all = [];
+    for (const p in byProject) byProject[p].forEach(n => all.push(n));
+    if (all.length === 0) return null;
+    return all.reduce((a, b) => a + b, 0) / all.length;
+}
+
+function hasActiveTopFilters() {
+    if (state.filterState.pool && state.filterState.pool.size > 0) return true;
+    const f = document.getElementById('filterDateFrom')?.value || '';
+    const t = document.getElementById('filterDateTo')?.value || '';
+    return f !== '' || t !== '';
+}
+
 // ★ ИСПРАВЛЕНО (целевое качество): единая точка получения «целевого качества»
-//    с учётом выбранного сверху проекта (state.currentTab).
-//    - Для 'all' — globalAvg (среднее уникальных норм по всем проектам).
-//    - Для конкретного проекта — norms.byProject[project] (среднее уникальных норм внутри проекта).
-//    - Если выбран _validate-проект, берём норму его родителя (по _validate норм нет).
+// с учётом таба проекта и фильтров сверху (пул + даты).
+// 1) Сначала пробуем пересчитать по отфильтрованным строкам rawSuperset2/3.
+// 2) Если активен фильтр (пул/даты) и норм не нашлось — возвращаем null (в карточке «—»).
+// 3) Если фильтров нет — fallback на byProject / globalAvg (как раньше).
 export function getTargetQualityForCurrentTab() {
+    const computed = collectFilteredNorms();
+    if (computed !== null) return computed;
+    if (hasActiveTopFilters()) return null;
+
     const tab = state.currentTab;
     if (tab && tab !== 'all') {
         let v = state.superset.norms.byProject[tab];
@@ -474,7 +574,6 @@ export function updateKPI() {
     const errorPercent = totalFragments > 0 ? (weightedErrorsCount / totalFragments) * 100 : 0;
     const avgQ = qualityCount ? qualitySum / qualityCount : null;
     const avgQPct = avgQ !== null ? avgQ * 100 : 0;
-    // ★ ИСПРАВЛЕНО (целевое качество): было state.superset.norms.globalAvg
     const target = getTargetQualityForCurrentTab();
 
     const isRed = (target != null) && (errorPercent > 5) && (avgQPct < target);
@@ -484,7 +583,6 @@ export function updateKPI() {
     if (isRed) { qColorClass = 'val-red'; errColorClass = 'val-red'; }
     else if (isGreen) { qColorClass = 'val-green'; errColorClass = 'val-green'; }
 
-    // ★ ВАЖНО: state.superset.table1 уже отфильтрован по _mainProjects в superset.js
     let activeTasks = state.superset.table1 || [];
     if (state.currentTab !== 'all') activeTasks = activeTasks.filter(r => r.project === state.currentTab);
     if (state.filterState.pool.size > 0) activeTasks = activeTasks.filter(r => state.filterState.pool.has(r.task));
@@ -602,7 +700,6 @@ export function updateKPI() {
 }
 
 function targetLinesForLabels(labels) {
-    // ★ ИСПРАВЛЕНО (целевое качество): было state.superset.norms.globalAvg
     const target = getTargetQualityForCurrentTab();
     if (target != null) {
         return [{ label: 'Целевое', data: Array(labels.length).fill(target), type: 'line', borderDash: [5, 5], borderColor: '#1f1f1f', borderWidth: 2, pointRadius: 0, order: 1 }];
@@ -631,7 +728,7 @@ export function buildQualityChart() {
     ];
     const canvas = document.getElementById('chartQuality');
     if (!canvas) return;
-    
+
     state.charts.quality = new Chart(canvas, {
         type: 'bar',
         data: { labels: labels.map(l => l.length > 25 ? l.slice(0, 22) + '…' : l), datasets },
@@ -671,7 +768,6 @@ export function buildPoolQualityChart() {
     }
     const labels = Object.keys(byPool).sort();
     const values = labels.map(p => (byPool[p].reduce((a, b) => a + b, 0) / byPool[p].length) * 100);
-    // ★ ИСПРАВЛЕНО (целевое качество): было state.superset.norms.globalAvg
     const target = getTargetQualityForCurrentTab();
     const datasets = [
         { label: 'Ср. качество, %', data: values, borderColor: '#1f1f1f', backgroundColor: 'rgba(31, 31, 31, 0.05)', tension: .4, fill: true, pointRadius: 4, pointBackgroundColor: '#fff', pointBorderWidth: 2, order: 2 }
@@ -681,7 +777,7 @@ export function buildPoolQualityChart() {
     }
     const canvas = document.getElementById('chartPoolQuality');
     if (!canvas) return;
-    
+
     state.charts.poolQuality = new Chart(canvas, {
         type: 'line',
         data: { labels: labels.map(l => l.length > 30 ? l.slice(0, 27) + '…' : l), datasets },
@@ -711,7 +807,6 @@ export function buildDayQualityChart() {
     const labels = sortedKeys;
     const values = sortedKeys.map(k => (byDate[k].values.reduce((a, b) => a + b, 0) / byDate[k].values.length) * 100);
 
-    // ★ ИСПРАВЛЕНО (целевое качество): было state.superset.norms.globalAvg
     const target = getTargetQualityForCurrentTab();
     const datasets = [
         { label: 'Ср. качество, %', data: values, borderColor: '#1f1f1f', backgroundColor: 'rgba(31, 31, 31, 0.05)', tension: .4, fill: true, pointRadius: 4, pointBackgroundColor: '#fff', pointBorderWidth: 2, order: 2 }
@@ -871,7 +966,7 @@ export function renderErrorsTable() {
     for (const r of filtered) {
         if (!r.marker) continue;
         if (!markerStats[r.marker]) markerStats[r.marker] = { totalErrors: 0, totalFragments: 0, errorTypes: {}, projectQuality: {} };
-        
+
         const fileKey = (r.marker || '') + '|' + (r.project || '') + '|' + (r.pool || '') + '|' + (r.fileName || '') + '|' + r.fragments;
         if (!markerStats[r.marker]._files) markerStats[r.marker]._files = new Set();
         if (!markerStats[r.marker]._files.has(fileKey)) {
@@ -887,11 +982,11 @@ export function renderErrorsTable() {
         if (r.result === 'Ошибка') {
             const weight = r.errorType === 'Некритичная ошибка' ? 0.5 : 1;
             markerStats[r.marker].totalErrors += weight;
-            
+
             const type = r.errorType || 'Неизвестная';
             if (!markerStats[r.marker].errorTypes[type]) markerStats[r.marker].errorTypes[type] = { count: 0, pools: {} };
             markerStats[r.marker].errorTypes[type].count += weight;
-            
+
             const pool = r.pool || 'Неизвестный пул';
             if (!markerStats[r.marker].errorTypes[type].pools[pool]) markerStats[r.marker].errorTypes[type].pools[pool] = { count: 0, comments: [] };
             markerStats[r.marker].errorTypes[type].pools[pool].count += weight;
@@ -919,7 +1014,7 @@ export function renderErrorsTable() {
     for (const markerEmail of sortedMarkers) {
         const stats = markerStats[markerEmail];
         const fio = emailToFio[markerEmail.toLowerCase()] || markerEmail;
-        
+
         const errorRate = stats.totalFragments > 0 ? (stats.totalErrors / stats.totalFragments) * 100 : 0;
 
         const uniqueFileQuality = {};
@@ -946,19 +1041,19 @@ export function renderErrorsTable() {
 
         let typesHtml = '';
         const sortedTypes = Object.keys(stats.errorTypes).sort((a, b) => stats.errorTypes[b].count - stats.errorTypes[a].count);
-        
+
         for (const type of sortedTypes) {
             const typeData = stats.errorTypes[type];
             const typeRateFromTotal = stats.totalFragments > 0 ? (typeData.count / stats.totalFragments) * 100 : 0;
-            
+
             let poolListHtml = '<ul class="pool-list">';
             const sortedPools = Object.keys(typeData.pools).sort((a, b) => typeData.pools[b].count - typeData.pools[a].count);
-            
+
             for (const pool of sortedPools) {
                 const poolData = typeData.pools[pool];
                 const poolRate = (poolData.count / typeData.count) * 100;
                 const comments = poolData.comments.map(c => `<div class="pool-comment">— ${escapeHtml(c)}</div>`).join('');
-                
+
                 poolListHtml += `<li class="pool-item">
                     <div class="pool-header">
                         <span>${escapeHtml(pool)}</span>
@@ -1026,7 +1121,7 @@ function renderUpcomingEvents() {
 
     const upcoming = state.feedbackData.filter(f => {
         if (!f.date) return false;
-        
+
         if (f.eventType === 'vacation') {
             const start = new Date(f.startDate || f.date);
             start.setHours(0, 0, 0, 0);
@@ -1034,7 +1129,7 @@ function renderUpcomingEvents() {
             end.setHours(23, 59, 59, 999);
             return start <= nextWeek && end >= today;
         }
-        
+
         const d = new Date(f.date);
         d.setHours(12, 0, 0, 0);
         return d >= today && d <= nextWeek;
@@ -1049,7 +1144,7 @@ function renderUpcomingEvents() {
         let title = '';
         let desc = '';
         let color = 'var(--accent)';
-        
+
         if (f.eventType === 'task') {
             title = 'Задача';
             desc = `${f.marker}: ${f.description || 'Без названия'} (${f.status || 'Запланировано'})`;
@@ -1119,7 +1214,7 @@ function renderMissingPools() {
             ${missing.map(p => `<span class="badge" style="background: #ffebee; color: #c62828; padding: 6px 12px; font-size: 0.85rem;">${escapeHtml(p)}</span>`).join('')}
         </div>
     </div>`;
-    
+
     container.innerHTML = html;
 }
 
@@ -1131,7 +1226,7 @@ export function renderNotificationsTable() {
     renderUpcomingEvents();
 
     const discrepancies = getQualityDiscrepancies();
-    
+
     if (discrepancies.length === 0) {
         tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color: var(--muted); padding: 20px;">Расхождений в качестве не найдено. Всё идеально!</td></tr>';
         return;
@@ -1242,7 +1337,7 @@ export function resetSupersetFilters() {
 
 function renderHeaderWithFilter(tableId, label, cfg, fullRows) {
     if (!cfg) return `<th>${escapeHtml(label)}</th>`;
-    
+
     const values = new Set();
     for (const r of fullRows) {
         const v = cfg.get(r) || '';
