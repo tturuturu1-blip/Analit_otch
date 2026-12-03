@@ -2,9 +2,22 @@
 // ★ ИЗМЕНЕНО: Добавлена передача vacationsData (для таблицы отпусков).
 // ★ ИЗМЕНЕНО: Заголовок "Провел" в таблице ОС заменен на "Организатор".
 // ★ ИЗМЕНЕНО: Добавлена таблица "Отпуска" в HTML-шаблон.
+// ★ ИЗМЕНЕНО (target quality): передаём в отчёт сырые нормы (normRows2/normRows3)
+//    для динамического пересчёта «Целевого качества» внутри отчёта.
+//    Отчёт при генерации остаётся полным: фильтры сайта НЕ пробрасываются.
 
 import { state } from './state.js';
-import { escapeHtml, formatDate, parseExcelDate } from './utils.js';
+import { escapeHtml, formatDate, parseExcelDate, getVal, parseNorm } from './utils.js';
+
+// ★ НОВОЕ (target quality): ISO-дата из Date/строки для полей d/d1/d2 в normRows.
+function isoDate(d) {
+    if (!d) return null;
+    const dd = d instanceof Date ? d : new Date(d);
+    if (isNaN(dd.getTime())) return null;
+    return dd.getFullYear() + '-' +
+        String(dd.getMonth() + 1).padStart(2, '0') + '-' +
+        String(dd.getDate()).padStart(2, '0');
+}
 
 // Генерирует автономный HTML-файл с дашбордом "Главная".
 export async function generateHtmlReport() {
@@ -66,6 +79,49 @@ export async function generateHtmlReport() {
 
     const targetQuality = state.superset.norms.globalAvg;
 
+    // ★ НОВОЕ (target quality): собираем сырые строки норм для отчёта.
+    //   _validate-проекты нормализуются к родителю — так же, как collectFilteredNorms() в ui.js.
+    //   Учитываем только проекты из _mainProjects (как на сайте).
+    const mainSet = state.superset._mainProjects || new Set();
+    const includeProj = (p) => {
+        const np = String(p || '').replace(/_validate$/, '').trim();
+        if (!np) return false;
+        if (mainSet.size === 0) return true;
+        return mainSet.has(np);
+    };
+
+    const normRows2 = [];
+    for (const r of state.rawSuperset2) {
+        const rawP = getVal(r, 'Проект');
+        if (!includeProj(rawP)) continue;
+        const t = String(getVal(r, 'Задача') || '').trim();
+        if (!t) continue;
+        const n = parseNorm(getVal(r, 'Норма качества'));
+        if (n === null) continue;
+        normRows2.push({
+            p: String(rawP || '').replace(/_validate$/, '').trim(),
+            t,
+            n,
+            d1: isoDate(parseExcelDate(getVal(r, 'Дата начала'))),
+            d2: isoDate(parseExcelDate(getVal(r, 'Дата окончания')))
+        });
+    }
+    const normRows3 = [];
+    for (const r of state.rawSuperset3) {
+        const rawP = getVal(r, 'Проект');
+        if (!includeProj(rawP)) continue;
+        const t = String(getVal(r, 'Задача') || '').trim();
+        if (!t) continue;
+        const n = parseNorm(getVal(r, 'Норматив'));
+        if (n === null) continue;
+        normRows3.push({
+            p: String(rawP || '').replace(/_validate$/, '').trim(),
+            t,
+            n,
+            d: isoDate(parseExcelDate(getVal(r, 'Дата')))
+        });
+    }
+
     // Вариант А: рекомендации в отчёт не попадают
     const serializedProcessedData = state.processedData
         .filter(r => r._type !== 'recommendations')
@@ -88,7 +144,7 @@ export async function generateHtmlReport() {
             return copy;
         });
 
-    // ★ НОВОЕ: Собираем данные об отпусках для отдельной таблицы
+    // Собираем данные об отпусках для отдельной таблицы
     const serializedVacationsData = state.feedbackData
         .filter(f => f.eventType === 'vacation')
         .map(f => {
@@ -104,6 +160,9 @@ export async function generateHtmlReport() {
         feedbackData: serializedFeedbackData,
         vacationsData: serializedVacationsData,
         targetQuality: targetQuality,
+        // ★ НОВОЕ (target quality): сырые нормы для пересчёта в runtime
+        normRows2: normRows2,
+        normRows3: normRows3,
         supersetTable1: state.superset.table1 || [],
         norms: state.superset.norms || { byProjectPool: {}, byProject: {}, globalAvg: null },
         normHistory: state.superset.normHistory || [{ date: '2000-01-01', value: 580 }]
@@ -215,7 +274,7 @@ export async function generateHtmlReport() {
                     <h3>Качество по разметчикам</h3>
                     <canvas id="chartQuality"></canvas>
                 </div>
-                
+
                 <div class="chart-card">
                     <h3>Распределение типов ошибок</h3>
                     <canvas id="chartErrors"></canvas>
@@ -234,7 +293,7 @@ export async function generateHtmlReport() {
                     <h3>Качество по дням</h3>
                     <canvas id="chartDayQuality"></canvas>
                 </div>
-                
+
                 <div class="chart-card">
                     <h3>Типы ошибок по разметчикам</h3>
                     <canvas id="chartErrorsByMarker"></canvas>
@@ -249,7 +308,7 @@ export async function generateHtmlReport() {
                     <thead>
                         <tr>
                             <th>Дата</th><th>Разметчик</th><th>Тип ВКС</th>
-                            <th>Организатор</th> <!-- ★ ИЗМЕНЕНО -->
+                            <th>Организатор</th>
                             <th>Статус</th><th>Проект</th><th>Пулы с ошибками</th><th>Ср. качество за период</th>
                         </tr>
                     </thead>
@@ -261,7 +320,7 @@ export async function generateHtmlReport() {
                 </div>
             </div>
 
-            <!-- ★ НОВОЕ: Таблица отпусков -->
+            <!-- Таблица отпусков -->
             <div class="table-card">
                 <div class="table-header">
                     <h3>Отпуска</h3>
