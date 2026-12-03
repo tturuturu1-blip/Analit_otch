@@ -1,7 +1,9 @@
 // js/report-runtime.js — ФИНАЛЬНАЯ ВЕРСИЯ
-// ★ ДОБАВЛЕНО: Таблица "Отпуска" (сбор данных, пагинация, рендер).
-// ★ ИЗМЕНЕНО: В таблице ОС разметчики выводятся с переносом строки (<br>).
+// ★ ДОБАВЛЕНО: Таблица "Отпуска".
+// ★ ИЗМЕНЕНО: Разметчики в таблице ОС — с переносом строки.
 // ★ ИЗМЕНЕНО: Колонка "Организатор" (бывш. "Провел").
+// ★ ИЗМЕНЕНО (target quality): целевое качество пересчитывается по текущему
+//    табу проекта + фильтру пула + фильтру дат. Разметчик не влияет.
 
 (function () {
     'use strict';
@@ -13,6 +15,8 @@
     var targetQualityGlobal = REPORT_DATA.targetQuality || null;
     var supersetTable1 = REPORT_DATA.supersetTable1 || [];
     var normHistory = REPORT_DATA.normHistory || [{ date: '2000-01-01', value: 580 }];
+    var normRows2 = REPORT_DATA.normRows2 || [];
+    var normRows3 = REPORT_DATA.normRows3 || [];
 
     var ITEMS_PER_PAGE = 10;
     var MAIN_ITEMS_PER_PAGE = 8;
@@ -26,6 +30,87 @@
     var charts = {};
     var currentTab = 'all';
     var filterState = { pool: new Set(), marker: new Set(), result: new Set() };
+
+    // ★ ИЗМЕНЕНО (target quality): динамический пересчёт целевого качества.
+    // Логика 1-в-1 как collectFilteredNorms() в js/ui.js:
+    //   - проект = текущий таб (для 'all' — все, для конкретного — только он; _validate → родитель);
+    //   - пул = filterState.pool (пустой Set → все);
+    //   - даты = filterDateFrom/filterDateTo (для s2 — пересечение периода, для s3 — попадание даты);
+    //   - дедупликация по проекту (Set) — среднее уникальных норм;
+    //   - разметчик НЕ учитывается.
+    function collectFilteredNorms() {
+        var tab = currentTab || 'all';
+        var normTab = (tab !== 'all') ? tab.replace(/_validate$/, '').trim() : null;
+        var poolFilter = filterState.pool;
+
+        var from = document.getElementById('filterDateFrom').value;
+        var to = document.getElementById('filterDateTo').value;
+        var fTime = from ? new Date(from + 'T00:00:00').getTime() : null;
+        var tTime = to ? new Date(to + 'T00:00:00').getTime() + 86400000 : null;
+
+        function matchDate(iso) {
+            if (!fTime && !tTime) return true;
+            if (!iso) return false;
+            var t = new Date(iso + 'T00:00:00').getTime();
+            if (fTime && t < fTime) return false;
+            if (tTime && t > tTime) return false;
+            return true;
+        }
+        function matchPeriod(d1, d2) {
+            if (!fTime && !tTime) return true;
+            if (!d1 && !d2) return false;
+            var s = d1 ? new Date(d1 + 'T00:00:00').getTime() : null;
+            var e = d2 ? new Date(d2 + 'T00:00:00').getTime() : null;
+            var rs = s != null ? s : e;
+            var re = e != null ? e : s;
+            if (fTime && re < fTime) return false;
+            if (tTime && rs > tTime) return false;
+            return true;
+        }
+
+        var byProject = {};
+
+        for (var i = 0; i < normRows2.length; i++) {
+            var r = normRows2[i];
+            if (normTab && r.p !== normTab) continue;
+            if (poolFilter.size > 0 && !poolFilter.has(r.t)) continue;
+            if (!matchPeriod(r.d1, r.d2)) continue;
+            if (!byProject[r.p]) byProject[r.p] = new Set();
+            byProject[r.p].add(r.n);
+        }
+        for (var j = 0; j < normRows3.length; j++) {
+            var r3 = normRows3[j];
+            if (normTab && r3.p !== normTab) continue;
+            if (poolFilter.size > 0 && !poolFilter.has(r3.t)) continue;
+            if (!matchDate(r3.d)) continue;
+            if (!byProject[r3.p]) byProject[r3.p] = new Set();
+            byProject[r3.p].add(r3.n);
+        }
+
+        var all = [];
+        Object.keys(byProject).forEach(function (p) {
+            byProject[p].forEach(function (n) { all.push(n); });
+        });
+        if (all.length === 0) return null;
+        var sum = 0;
+        for (var k = 0; k < all.length; k++) sum += all[k];
+        return sum / all.length;
+    }
+
+    function hasActiveTopFilters() {
+        if (filterState.pool.size > 0) return true;
+        var from = document.getElementById('filterDateFrom').value;
+        var to = document.getElementById('filterDateTo').value;
+        return from !== '' || to !== '';
+    }
+
+    // ★ ИЗМЕНЕНО (target quality): единая точка получения целевого качества.
+    function getTargetQuality() {
+        var computed = collectFilteredNorms();
+        if (computed !== null) return computed;
+        if (hasActiveTopFilters()) return null;
+        return targetQualityGlobal;
+    }
 
     // Плагин подписей для графиков
     var dataLabelsPlugin = {
@@ -41,12 +126,12 @@
                         if (val != null && val !== 0 && typeof val === 'number') {
                             var height = element.base - element.y;
                             if (height < 15) return;
-                            
+
                             ctx.fillStyle = '#1f1f1f';
                             ctx.font = 'bold 11px sans-serif';
                             ctx.textAlign = 'center';
                             ctx.textBaseline = 'middle';
-                            
+
                             var displayVal = dataset.isPercentage ? Number(val).toFixed(2) + '%' : val;
                             ctx.fillText(displayVal, element.x, element.y + (height / 2));
                         }
@@ -189,7 +274,7 @@
             if (!poolEmpty && !filterState.pool.has(r.pool || '')) return false;
             if (!markerEmpty && !filterState.marker.has(r.marker || '')) return false;
             if (!resultEmpty && !filterState.result.has(r.result || '')) return false;
-            
+
             if (r.date) {
                 var iso = toISODate(r.date);
                 if (iso) {
@@ -207,7 +292,6 @@
             }
         }
 
-        // Фильтруем ОС по активному табу
         filteredFeedback = feedbackData.filter(function (f) {
             if (currentTab === 'all') return true;
             var markersArr = f.markers || (f.marker ? [f.marker] : []);
@@ -221,7 +305,6 @@
             return dB - dA;
         });
 
-        // Фильтруем отпуска по активному табу
         filteredVacations = vacationsData.filter(function (v) {
             if (currentTab === 'all') return true;
             return validMarkers.has(v.marker);
@@ -257,12 +340,12 @@
         for (var j = 0; j < filteredData.length; j++) {
             var rr = filteredData[j];
             if (rr.marker) uniqueMarkers.add(rr.marker);
-            
+
             if (rr.result === 'Ошибка') {
                 var weight = rr.errorType === 'Некритичная ошибка' ? 0.5 : 1;
                 weightedErrorsCount += weight;
             }
-            
+
             if (rr.quality != null && isFinite(rr.quality)) {
                 var qKey = (rr.marker || '') + '|' + (rr.project || '') + '|' + (rr.pool || '') + '|' + (rr.fileName || '');
                 if (!qualityKeys.has(qKey)) {
@@ -277,8 +360,11 @@
         var avgQ = qualityCount ? qualitySum / qualityCount : null;
         var avgQPct = avgQ !== null ? avgQ * 100 : 0;
 
-        var isRed = (targetQualityGlobal != null) && (errorPercent > 5) && (avgQPct < targetQualityGlobal);
-        var isGreen = (targetQualityGlobal != null) && (errorPercent <= 5) && (avgQPct >= targetQualityGlobal);
+        // ★ ИЗМЕНЕНО (target quality): динамический расчёт вместо targetQualityGlobal
+        var targetQuality = getTargetQuality();
+
+        var isRed = (targetQuality != null) && (errorPercent > 5) && (avgQPct < targetQuality);
+        var isGreen = (targetQuality != null) && (errorPercent <= 5) && (avgQPct >= targetQuality);
         var qColorClass = 'val-brown';
         var errColorClass = 'val-brown';
 
@@ -357,8 +443,8 @@
             normValuesHtml += '</div>';
         }
 
-        container.innerHTML = 
-            '<div class="kpi-card"><div class="label">Целевое качество</div><div class="value val-brown">' + (targetQualityGlobal != null ? targetQualityGlobal.toFixed(2) + '%' : '—') + '</div></div>' +
+        container.innerHTML =
+            '<div class="kpi-card"><div class="label">Целевое качество</div><div class="value val-brown">' + (targetQuality != null ? targetQuality.toFixed(2) + '%' : '—') + '</div></div>' +
             '<div class="kpi-card"><div class="label">Качество</div><div class="value ' + qColorClass + '">' + (avgQ !== null ? avgQPct.toFixed(2) + '%' : '—') + '</div></div>' +
             '<div class="kpi-card"><div class="label">Ошибок</div><div class="value ' + errColorClass + '">' + errorPercent.toFixed(2) + '%</div></div>' +
             '<div class="kpi-card"><div class="label">Разметчиков</div><div class="value val-brown">' + uniqueMarkers.size + '</div></div>' +
@@ -377,7 +463,7 @@
         destroyChart('quality');
         var byMarker = {};
         var qualityKeys = new Set();
-        
+
         for (var i = 0; i < filteredData.length; i++) {
             var r = filteredData[i];
             if (r.marker && r.quality != null && isFinite(r.quality)) {
@@ -389,7 +475,7 @@
                 }
             }
         }
-        
+
         var labels = Object.keys(byMarker).sort();
         var values = labels.map(function (m) {
             var arr = byMarker[m];
@@ -397,12 +483,14 @@
             for (var k = 0; k < arr.length; k++) sum += arr[k];
             return (sum / arr.length) * 100;
         });
-        
+
         var datasets = [
             { label: 'Ср. качество, %', data: values, backgroundColor: '#d4ebd9', borderRadius: 8, order: 2, showLabels: true, isPercentage: true }
         ];
-        if (targetQualityGlobal != null) {
-            datasets.push({ label: 'Целевое', data: Array(labels.length).fill(targetQualityGlobal), type: 'line', borderDash: [5, 5], borderColor: '#1f1f1f', borderWidth: 2, pointRadius: 0, order: 1 });
+        // ★ ИЗМЕНЕНО (target quality): динамический target
+        var tq = getTargetQuality();
+        if (tq != null) {
+            datasets.push({ label: 'Целевое', data: Array(labels.length).fill(tq), type: 'line', borderDash: [5, 5], borderColor: '#1f1f1f', borderWidth: 2, pointRadius: 0, order: 1 });
         }
 
         charts.quality = new Chart(document.getElementById('chartQuality'), {
@@ -440,7 +528,7 @@
         destroyChart('poolQuality');
         var byPool = {};
         var qualityKeys = new Set();
-        
+
         for (var i = 0; i < filteredData.length; i++) {
             var r = filteredData[i];
             if (r.pool && r.quality != null && isFinite(r.quality)) {
@@ -452,7 +540,7 @@
                 }
             }
         }
-        
+
         var labels = Object.keys(byPool).sort();
         var values = labels.map(function (p) {
             var arr = byPool[p];
@@ -460,12 +548,14 @@
             for (var k = 0; k < arr.length; k++) sum += arr[k];
             return (sum / arr.length) * 100;
         });
-        
+
         var datasets = [
             { label: 'Ср. качество, %', data: values, borderColor: '#85c4ae', backgroundColor: 'rgba(133, 196, 174, 0.1)', tension: .3, fill: true, pointRadius: 4, order: 2 }
         ];
-        if (targetQualityGlobal != null) {
-            datasets.push({ label: 'Целевое', data: labels.map(function() { return targetQualityGlobal; }), borderColor: '#f07171', borderDash: [5, 5], borderWidth: 2, pointRadius: 0, order: 1 });
+        // ★ ИЗМЕНЕНО (target quality): динамический target
+        var tq = getTargetQuality();
+        if (tq != null) {
+            datasets.push({ label: 'Целевое', data: labels.map(function() { return tq; }), borderColor: '#f07171', borderDash: [5, 5], borderWidth: 2, pointRadius: 0, order: 1 });
         }
 
         charts.poolQuality = new Chart(document.getElementById('chartPoolQuality'), {
@@ -486,7 +576,7 @@
         destroyChart('dayQuality');
         var byDate = {};
         var qualityKeys = new Set();
-        
+
         for (var i = 0; i < filteredData.length; i++) {
             var r = filteredData[i];
             if (r.date && r.quality != null && isFinite(r.quality)) {
@@ -499,7 +589,7 @@
                 }
             }
         }
-        
+
         var sortedKeys = Object.keys(byDate).sort(function (a, b) {
             return (byDate[a].iso || '').localeCompare(byDate[b].iso || '');
         });
@@ -514,8 +604,10 @@
         var datasets = [
             { label: 'Ср. качество, %', data: values, borderColor: '#85c4ae', backgroundColor: 'rgba(133, 196, 174, 0.1)', tension: .3, fill: true, pointRadius: 4, order: 2 }
         ];
-        if (targetQualityGlobal != null) {
-            datasets.push({ label: 'Целевое', data: labels.map(function() { return targetQualityGlobal; }), borderColor: '#f07171', borderDash: [5, 5], borderWidth: 2, pointRadius: 0, order: 1 });
+        // ★ ИЗМЕНЕНО (target quality): динамический target
+        var tq = getTargetQuality();
+        if (tq != null) {
+            datasets.push({ label: 'Целевое', data: labels.map(function() { return tq; }), borderColor: '#f07171', borderDash: [5, 5], borderWidth: 2, pointRadius: 0, order: 1 });
         }
 
         charts.dayQuality = new Chart(document.getElementById('chartDayQuality'), {
@@ -596,7 +688,7 @@
 
         var html = '';
         html += '<button class="page-btn" ' + (currentPage === 1 ? 'disabled' : '') + ' onclick="changePage(\'' + tableKey + '\', ' + (currentPage - 1) + ')">&lt;</button>';
-        
+
         for (var i = 1; i <= totalPages; i++) {
             if (totalPages > 7 && i > 2 && i < totalPages - 1 && Math.abs(i - currentPage) > 1) {
                 if (i === 3) html += '<span style="padding: 0 5px; color: var(--muted); align-self: center;">...</span>';
@@ -604,7 +696,7 @@
             }
             html += '<button class="page-btn ' + (currentPage === i ? 'active' : '') + '" onclick="changePage(\'' + tableKey + '\', ' + i + ')">' + i + '</button>';
         }
-        
+
         html += '<button class="page-btn" ' + (currentPage === totalPages ? 'disabled' : '') + ' onclick="changePage(\'' + tableKey + '\', ' + (currentPage + 1) + ')">&gt;</button>';
         container.innerHTML = html;
     }
@@ -702,13 +794,10 @@
         for (var j = 0; j < rows.length; j++) {
             var f = rows[j];
             var statusColor = f.status === 'Проведена' ? '#85c4ae' : f.status === 'Отменена' ? '#e55555' : f.status === 'Перенесена' ? '#f2c94c' : '#7a95b8';
-            
-            // ★ ИЗМЕНЕНО: Почты с переносом на новую строку
             var markersHtml = (f.markers || [f.marker]).filter(Boolean).map(function(m){ return escapeHtml(m); }).join('<br>');
-            
             var avgQText = (f.avgQuality !== undefined && f.avgQuality !== null) ? (f.avgQuality * 100).toFixed(2) + '%' : '—';
             var displayProject = f.project || '—';
-            
+
             html += '<tr>' +
                 '<td>' + escapeHtml(formatDate(f.date)) + '</td>' +
                 '<td>' + markersHtml + '</td>' +
@@ -729,7 +818,6 @@
         renderPaginationControls('pagination-fbHome-controls', 'pagination-fbHome-info', totalItems, currentPageFb, 'fb', ITEMS_PER_PAGE);
     }
 
-    // ★ НОВОЕ: Таблица отпусков
     function buildVacationsTable() {
         var tbody = document.getElementById('vacationsTableBody');
         if (!tbody) return;
@@ -743,7 +831,7 @@
         for (var j = 0; j < rows.length; j++) {
             var v = rows[j];
             var dateRange = formatDate(v.startDate) + ' - ' + formatDate(v.endDate);
-            
+
             html += '<tr>' +
                 '<td>' + escapeHtml(v.marker) + '</td>' +
                 '<td>' + escapeHtml(dateRange) + '</td>' +
